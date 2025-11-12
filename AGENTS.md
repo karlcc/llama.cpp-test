@@ -4,56 +4,105 @@ This file provides guidance to Coding Agents when working with code in this repo
 
 ## Project Overview
 
-This is a llama.cpp web server deployment configured for Apple Silicon with Metal GPU backend. The project provides a local LLM inference server with an OpenAI-compatible REST API.
+This is a llama.cpp multi-backend build and benchmark system configured for Apple Silicon. The project builds both Metal and Vulkan backends from source for performance comparison, providing local LLM inference servers with OpenAI-compatible REST APIs.
 
 ## Architecture
 
+### Source Management
+- **llama.cpp source**: NOT tracked in git (ignored via `.gitignore`)
+- **Source sync**: Automatically cloned/updated from GitHub via `make sync-source`
+- **Repository**: https://github.com/ggerganov/llama.cpp
+- **Build system**: Builds from `./llama.cpp/` → outputs to `./build/`
+
+### Build Configuration
+- **Source Directory**: `./llama.cpp/` (git-ignored, synced from GitHub)
+- **Build Outputs**: `./build/vulkan/` and `./build/metal/` (at project root)
+- **Vulkan Backend**: Built with `GGML_VULKAN=ON`, Metal disabled
+- **Metal Backend**: Built with `GGML_METAL=ON`, Vulkan disabled
+
 ### Server Configuration
-- **Backend**: Metal GPU (native Apple Silicon acceleration via `llama-server`)
+- **Vulkan Server**: Port 8081, GPU-accelerated via Vulkan/MoltenVK
+- **Metal Server**: Port 8082, GPU-accelerated via Metal (native Apple Silicon)
 - **Model**: Gemma-3 1B (Q4_K_M quantized) cached at `~/Library/Caches/llama.cpp/`
-- **API**: OpenAI-compatible REST API at http://localhost:8080
-- **Process Management**: PID-based tracking via `.llama-server.pid`
+- **Process Management**: PID-based tracking via `.pids/vulkan.pid` and `.pids/metal.pid`
 
 ### Key Components
-- **llama-server**: HTTP server providing chat completions, embeddings, and web UI
-- **Makefile**: Primary interface for server lifecycle management
-- **llms.txt**: Documentation reference for llama.cpp APIs and usage patterns
+- **Makefile**: Multi-backend build system with source sync from GitHub
+- **llama-server**: HTTP servers (Vulkan and Metal variants)
+- **llama-bench**: Benchmark tools for performance comparison
+- **Build automation**: Automatic source cloning/updating before builds
 
 ## Common Commands
 
+### Source Management
+```bash
+make sync-source    # Clone/update llama.cpp from GitHub
+                    # (automatically runs on first build if missing)
+```
+
+### Build Commands
+```bash
+make build          # Build both Vulkan and Metal backends
+make build-vulkan   # Build Vulkan backend only
+make build-metal    # Build Metal backend only
+make rebuild-all    # Clean and rebuild everything
+make clean          # Remove build directories
+```
+
 ### Server Management
 ```bash
-make start     # Start server with Metal GPU backend (port 8080)
-make stop      # Stop running server
-make status    # Check if server is running
-make restart   # Stop and restart server
-make logs      # Tail server logs (llama-server.log)
-make test      # Test server with sample chat completion request
-make clean     # Remove logs and PID files
+make start          # Start Metal server (default, port 8082)
+make start-vulkan   # Start Vulkan server (port 8081)
+make start-metal    # Start Metal server (port 8082)
+make stop           # Stop all servers
+make stop-vulkan    # Stop Vulkan server
+make stop-metal     # Stop Metal server
+make status         # Check server status
+make logs-vulkan    # Tail Vulkan server logs
+make logs-metal     # Tail Metal server logs
 ```
 
-### Advanced Operations
+### Benchmarking
 ```bash
-make info      # Display available GPU devices and capabilities
-make benchmark # Run performance benchmark on loaded model
+make bench              # Run comparative benchmark (both backends)
+make benchmark-all      # Run one Metal + one Vulkan benchmark
+make benchmark-vulkan   # Run Vulkan benchmark only
+make benchmark-metal    # Run Metal benchmark only
+make benchmark-compare  # Detailed side-by-side comparison
 ```
 
-### Server Configuration Variables (Makefile:4-12)
+### Testing & Info
+```bash
+make test           # Test both servers with API requests
+make test-vulkan    # Test Vulkan server
+make test-metal     # Test Metal server
+make info           # Display system and build information
+make config         # Show current configuration
+```
+
+### Configuration Variables (Makefile:35-43)
 - `MODEL_PATH`: Path to GGUF model file (default: cached Gemma-3 1B)
-- `PORT`: Server port (default: 8080)
+- `VULKAN_PORT`: Vulkan server port (default: 8081)
+- `METAL_PORT`: Metal server port (default: 8082)
 - `CTX_SIZE`: Context window size (default: 4096 tokens)
 - `N_PARALLEL`: Concurrent user support (default: 4)
-- `GPU_LAYERS`: GPU offload layers, -1 = all layers (default: -1)
+- `GPU_LAYERS`: GPU offload layers, 99 = all layers (default: 99)
 
 ## Server Endpoints
 
-- **Web UI**: http://localhost:8080
-- **Chat Completions**: `POST http://localhost:8080/v1/chat/completions`
-- **Health Check**: `GET http://localhost:8080/health`
+### Vulkan Server (Port 8081)
+- **Web UI**: http://localhost:8081
+- **Chat Completions**: `POST http://localhost:8081/v1/chat/completions`
+- **Health Check**: `GET http://localhost:8081/health`
+
+### Metal Server (Port 8082)
+- **Web UI**: http://localhost:8082
+- **Chat Completions**: `POST http://localhost:8082/v1/chat/completions`
+- **Health Check**: `GET http://localhost:8082/health`
 
 ### Example API Request
 ```bash
-curl http://localhost:8080/v1/chat/completions \
+curl http://localhost:8082/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "gemma-3-1b-it",
@@ -66,110 +115,171 @@ curl http://localhost:8080/v1/chat/completions \
 ## Model Management
 
 ### Downloading Models
-Models are automatically downloaded and cached when using the `-hf` flag:
+Models are automatically downloaded and cached when using the `-hf` flag with llama-cli:
 ```bash
-llama-cli -hf ggml-org/gemma-3-1b-it-GGUF
+# Using the built Vulkan or Metal binaries
+./build/vulkan/bin/llama-cli -hf ggml-org/gemma-3-1b-it-GGUF
+# OR
+./build/metal/bin/llama-cli -hf ggml-org/gemma-3-1b-it-GGUF
+```
+
+Or use the Makefile target:
+```bash
+make download-model  # Uses Vulkan build to download model
 ```
 
 Cache location: `~/Library/Caches/llama.cpp/`
 
 ### Using Custom Models
-Update `MODEL_PATH` in Makefile to point to your GGUF file:
+Update `MODEL_PATH` in Makefile or create `Makefile.local`:
 ```make
 MODEL_PATH = /path/to/your/model.gguf
 ```
 
 ## Dependencies
 
-- **llama.cpp**: Installed via Homebrew (`brew install llama.cpp`)
-- **Required binaries**: `llama-server`, `llama-cli`, `llama-bench`
+### Required
+- **Git**: For cloning llama.cpp source
+- **CMake**: Build system (install via `brew install cmake`)
+- **Vulkan SDK**: For Vulkan backend (`brew install vulkan-headers vulkan-loader molten-vk`)
 - **Platform**: macOS with Apple Silicon (Metal GPU support)
+
+### Automatically Managed
+- **llama.cpp source**: Cloned/updated automatically via `make sync-source`
+- **Build tools**: CMake handles compilation and dependencies
 
 ## Hardware Acceleration
 
-This setup uses Metal (Apple's native GPU framework) rather than Vulkan:
-- Metal provides better performance on Apple Silicon than Vulkan (which requires MoltenVK translation layer)
-- GPU layers are automatically offloaded (`-ngl -1` means all layers to GPU)
-- Check GPU status: `llama-server --list-devices`
+This project builds both backends for comparison:
 
-## Building from Source (Vulkan Backend for Benchmarking)
+### Metal Backend (Native)
+- Apple's native GPU framework for Apple Silicon
+- Best performance on M1/M2/M3 chips
+- No translation layer overhead
+- Default server port: 8082
 
-To compile llama.cpp with Vulkan support for performance comparison:
+### Vulkan Backend (Cross-Platform)
+- Uses MoltenVK translation layer (Vulkan → Metal)
+- Cross-platform compatibility
+- Slight overhead due to translation
+- Default server port: 8081
 
-### Prerequisites
+### Performance Comparison
+Use `make bench` or `make benchmark-compare` to compare both backends on your hardware.
+
+## Build Process
+
+The Makefile automates the entire build process:
+
+1. **Source Sync**: `make sync-source` clones or updates llama.cpp from GitHub
+2. **Automatic Check**: Build targets automatically run `check-source` which calls `sync-source` if needed
+3. **Separate Builds**: Vulkan and Metal are built in isolated directories
+4. **Build Output**: Binaries placed in `./build/vulkan/bin/` and `./build/metal/bin/`
+
+### Build Workflow
 ```bash
-# Install Vulkan SDK
-brew install vulkan-headers vulkan-loader molten-vk
+# First time setup (or manual update)
+make sync-source    # Clone llama.cpp from GitHub
 
-# Clone llama.cpp repository
-git clone https://github.com/ggml-org/llama.cpp
-cd llama.cpp
+# Build everything (automatically syncs if missing)
+make build          # Builds both Vulkan and Metal backends
+
+# Or build individually
+make build-vulkan   # Only Vulkan backend
+make build-metal    # Only Metal backend
+
+# Clean and rebuild
+make clean          # Remove build directories
+make rebuild-all    # Clean + build both backends
 ```
 
-### Build with Vulkan
-```bash
-# Create build directory
-mkdir -p build-vulkan
-cd build-vulkan
-
-# Configure with Vulkan support
-cmake .. -DLLAMA_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
-
-# Compile
-cmake --build . --config Release -j$(sysctl -n hw.ncpu)
-
-# Binaries will be in: build-vulkan/bin/
-```
-
-### Build with Metal (for comparison)
-```bash
-mkdir -p build-metal
-cd build-metal
-
-cmake .. -DLLAMA_METAL=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build . --config Release -j$(sysctl -n hw.ncpu)
-```
-
-### Running Benchmarks
-```bash
-# Benchmark with Vulkan build
-./build-vulkan/bin/llama-bench -m ~/Library/Caches/llama.cpp/*.gguf -o benchmark-vulkan.txt
-
-# Benchmark with Metal build
-./build-metal/bin/llama-bench -m ~/Library/Caches/llama.cpp/*.gguf -o benchmark-metal.txt
-
-# Compare Metal vs Vulkan vs Homebrew version
-./build-metal/bin/llama-bench -m <model> > metal-results.txt
-./build-vulkan/bin/llama-bench -m <model> > vulkan-results.txt
-llama-bench -m <model> > homebrew-results.txt
-```
-
-### Using Custom Built Server
-```bash
-# Run Vulkan-compiled server
-./build-vulkan/bin/llama-server -m <model> --port 8081 -ngl -1
-
-# Run Metal-compiled server
-./build-metal/bin/llama-server -m <model> --port 8082 -ngl -1
-```
+### Build Directories
+- **Source**: `./llama.cpp/` (git-ignored, synced from GitHub)
+- **Vulkan Build**: `./build/vulkan/` (CMake build with GGML_VULKAN=ON)
+- **Metal Build**: `./build/metal/` (CMake build with GGML_METAL=ON)
+- **Results**: `./benchmark-results/` (benchmark outputs)
+- **Logs**: `./logs/` (server logs)
 
 ## Troubleshooting
 
+### Source not found
+```bash
+make sync-source  # Manually clone llama.cpp
+```
+
 ### Server won't start
 1. Check if another instance is running: `make status`
-2. Review logs: `make logs` or `cat llama-server.log`
+2. Review logs: `make logs-vulkan` or `make logs-metal`
 3. Verify model exists: `ls -lh ~/Library/Caches/llama.cpp/*.gguf`
 
 ### Port already in use
-Edit `PORT` variable in Makefile to use a different port.
+Edit port variables in Makefile or create `Makefile.local`:
+```make
+VULKAN_PORT = 9081
+METAL_PORT = 9082
+```
 
 ### GPU not detected
-Verify Metal support: `make info` (should show "Metal: Apple M*" device)
+Check system information:
+```bash
+make info  # Should show Metal GPU for Apple Silicon
+```
+
+### Build failures
+1. Ensure dependencies installed: `brew install cmake vulkan-headers vulkan-loader molten-vk`
+2. Clean and rebuild: `make clean && make build`
+3. Check llama.cpp source is valid: `cd llama.cpp && git status`
+
+## Workflow Examples
+
+### Quick Start (New Machine)
+```bash
+# Everything in one command
+make build          # Clones source + builds both backends
+
+# Start Metal server and test
+make start-metal
+make test-metal
+
+# Run benchmark comparison
+make bench
+```
+
+### Development Workflow
+```bash
+# Update llama.cpp to latest
+make sync-source
+
+# Rebuild with latest changes
+make rebuild-all
+
+# Start both servers for testing
+make start-vulkan
+make start-metal
+make status
+
+# Compare performance
+make benchmark-compare
+```
+
+### Custom Configuration
+```bash
+# Create local config (not tracked in git)
+cat > Makefile.local << 'EOF'
+MODEL_PATH = ~/my-models/custom-model.gguf
+VULKAN_PORT = 9081
+METAL_PORT = 9082
+GPU_LAYERS = 50
+EOF
+
+# Build with custom config
+make build
+make start
+```
 
 ## Reference Documentation
 
-The `llms.txt` file contains comprehensive llama.cpp API documentation including:
-- CLI tools (`llama-cli`, `llama-server`, `llama-bench`)
-- Model conversion and quantization
-- Grammar-based constrained generation
-- Language bindings (Python, JavaScript, Rust, Go)
+For detailed llama.cpp documentation, see the official repository:
+- **GitHub**: https://github.com/ggerganov/llama.cpp
+- **Examples**: See `./llama.cpp/examples/` after running `make sync-source`
+- **Server API**: OpenAI-compatible REST API documentation in llama.cpp repo

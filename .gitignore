@@ -64,7 +64,14 @@ __pycache__/
 *~
 .clangd/
 
-# Compiled source from llama.cpp repo
+# Multi-backend build system outputs
+benchmark-results/
+logs/
+.pids/
+Makefile.local
+Makefile.old
+
+# Ignore llama.cpp source (synced from GitHub via 'make sync-source')
 llama.cpp/
 
 # Downloaded model caches (optional - uncomment to ignore local cache)
