@@ -199,9 +199,16 @@ build-vulkan: check-source
 	@mkdir -p $(VULKAN_BUILD_DIR)
 	@cd $(VULKAN_BUILD_DIR) && \
 		cmake $(SOURCE_DIR) \
+			-DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) \
+			-DCMAKE_INSTALL_RPATH='@loader_path' \
+			-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
 			-DGGML_VULKAN=ON \
 			-DGGML_METAL=OFF \
-			-DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) && \
+			-DGGML_RPC=ON \
+			-DLLAMA_BUILD_EXAMPLES=OFF \
+			-DLLAMA_BUILD_TESTS=OFF \
+			-DLLAMA_BUILD_TOOLS=ON \
+			-DLLAMA_BUILD_SERVER=ON && \
 		cmake --build . --config $(CMAKE_BUILD_TYPE) -j$(NUM_CORES)
 	@echo "$(COLOR_GREEN)✓ Vulkan build complete (Metal disabled): $(VULKAN_BIN)$(COLOR_RESET)"
 
@@ -213,9 +220,19 @@ build-metal: check-source
 	@mkdir -p $(METAL_BUILD_DIR)
 	@cd $(METAL_BUILD_DIR) && \
 		cmake $(SOURCE_DIR) \
+			-DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) \
+			-DCMAKE_INSTALL_RPATH='@loader_path' \
+			-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
 			-DGGML_METAL=ON \
 			-DGGML_VULKAN=OFF \
-			-DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) && \
+			-DGGML_METAL_USE_BF16=ON \
+			-DGGML_METAL_EMBED_LIBRARY=ON \
+			-DGGML_RPC=ON \
+			-DLLAMA_FATAL_WARNINGS=ON \
+			-DLLAMA_BUILD_EXAMPLES=OFF \
+			-DLLAMA_BUILD_TESTS=OFF \
+			-DLLAMA_BUILD_TOOLS=ON \
+			-DLLAMA_BUILD_SERVER=ON && \
 		cmake --build . --config $(CMAKE_BUILD_TYPE) -j$(NUM_CORES)
 	@echo "$(COLOR_GREEN)✓ Metal build complete (Vulkan disabled): $(METAL_BIN)$(COLOR_RESET)"
 
