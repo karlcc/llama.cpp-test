@@ -1,0 +1,643 @@
+# llama.cpp
+
+llama.cpp is a high-performance C/C++ library for LLM (Large Language Model) inference optimized for desktop CPUs and GPUs. It provides plain C/C++ implementation without dependencies, featuring quantization support (1.5-bit to 8-bit) for faster inference and reduced memory usage. The library supports multiple backends including Metal (Apple Silicon), CUDA (NVIDIA), HIP (AMD), Vulkan, SYCL, and optimized CPU operations via AVX/AVX2/AVX512 and ARM NEON.
+
+The project serves as the main playground for developing features for the ggml tensor library while providing production-ready inference capabilities. It includes command-line tools (llama-cli, llama-server), language bindings (Python, Node.js, Go, Rust, etc.), and an OpenAI-compatible HTTP API server. Models must be in GGUF format, with extensive support for LLaMA, Mistral, Gemma, Qwen, Phi, GPT-2, and many other architectures including multimodal models like LLaVA.
+
+---
+
+## Core C/C++ API
+
+### Load and initialize a model
+
+```cpp
+#include "llama.h"
+#include <cstdio>
+
+int main() {
+    // Load dynamic backends (CUDA, Metal, etc.)
+    ggml_backend_load_all();
+
+    // Configure model loading parameters
+    llama_model_params model_params = llama_model_default_params();
+    model_params.n_gpu_layers = 99;  // Offload layers to GPU
+    model_params.use_mmap = true;    // Memory-map model file
+    model_params.use_mlock = false;  // Don't lock model in RAM
+
+    // Load model from GGUF file
+    llama_model * model = llama_model_load_from_file(
+        "models/gemma-1.1-7b-it.Q4_K_M.gguf",
+        model_params
+    );
+
+    if (model == NULL) {
+        fprintf(stderr, "Failed to load model\n");
+        return 1;
+    }
+
+    // Get model metadata
+    int32_t n_ctx_train = llama_model_n_ctx_train(model);
+    int32_t n_embd = llama_model_n_embd(model);
+    int32_t n_layer = llama_model_n_layer(model);
+
+    printf("Model loaded: ctx_train=%d, embd=%d, layers=%d\n",
+           n_ctx_train, n_embd, n_layer);
+
+    // Cleanup
+    llama_model_free(model);
+    return 0;
+}
+```
+
+### Create context and generate text
+
+```cpp
+#include "llama.h"
+#include <cstdio>
+#include <string>
+#include <vector>
+
+int main() {
+    ggml_backend_load_all();
+
+    llama_model_params model_params = llama_model_default_params();
+    model_params.n_gpu_layers = 99;
+    llama_model * model = llama_model_load_from_file(
+        "models/gemma-1.1-7b-it.Q4_K_M.gguf", model_params);
+
+    if (!model) return 1;
+
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+
+    // Tokenize prompt
+    std::string prompt = "Hello my name is";
+    const int n_prompt = -llama_tokenize(vocab, prompt.c_str(),
+                                         prompt.size(), NULL, 0, true, true);
+    std::vector<llama_token> prompt_tokens(n_prompt);
+    llama_tokenize(vocab, prompt.c_str(), prompt.size(),
+                   prompt_tokens.data(), n_prompt, true, true);
+
+    // Create context
+    llama_context_params ctx_params = llama_context_default_params();
+    ctx_params.n_ctx = 2048;           // Context size
+    ctx_params.n_batch = 512;          // Batch size
+    ctx_params.n_threads = 8;          // CPU threads
+    ctx_params.no_perf = false;        // Enable performance counters
+
+    llama_context * ctx = llama_init_from_model(model, ctx_params);
+    if (!ctx) {
+        llama_model_free(model);
+        return 1;
+    }
+
+    // Initialize sampler for token generation
+    auto sparams = llama_sampler_chain_default_params();
+    sparams.no_perf = false;
+    llama_sampler * smpl = llama_sampler_chain_init(sparams);
+    llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
+
+    // Process prompt
+    llama_batch batch = llama_batch_get_one(prompt_tokens.data(),
+                                            prompt_tokens.size());
+    if (llama_decode(ctx, batch)) {
+        fprintf(stderr, "Failed to decode prompt\n");
+        llama_sampler_free(smpl);
+        llama_free(ctx);
+        llama_model_free(model);
+        return 1;
+    }
+
+    // Generate tokens
+    printf("%s", prompt.c_str());
+    for (int i = 0; i < 32; i++) {
+        llama_token new_token = llama_sampler_sample(smpl, ctx, -1);
+
+        // Check for end of generation
+        if (llama_vocab_is_eog(vocab, new_token)) break;
+
+        // Convert token to text
+        char buf[128];
+        int n = llama_token_to_piece(vocab, new_token, buf,
+                                     sizeof(buf), 0, true);
+        printf("%.*s", n, buf);
+        fflush(stdout);
+
+        // Prepare next batch
+        batch = llama_batch_get_one(&new_token, 1);
+        if (llama_decode(ctx, batch)) break;
+    }
+    printf("\n");
+
+    // Get performance timings
+    llama_perf_context_print(ctx);
+
+    // Cleanup
+    llama_sampler_free(smpl);
+    llama_free(ctx);
+    llama_model_free(model);
+    return 0;
+}
+```
+
+### Advanced sampling with temperature and top-p
+
+```cpp
+#include "llama.h"
+#include <cstdio>
+#include <vector>
+
+// Setup creative sampling
+llama_sampler * create_creative_sampler() {
+    auto sparams = llama_sampler_chain_default_params();
+    llama_sampler * smpl = llama_sampler_chain_init(sparams);
+
+    // Add temperature sampling (0.8 = balanced creativity)
+    llama_sampler_chain_add(smpl,
+        llama_sampler_init_temp(0.8f));
+
+    // Add top-k sampling (limit to 40 most likely tokens)
+    llama_sampler_chain_add(smpl,
+        llama_sampler_init_top_k(40));
+
+    // Add top-p/nucleus sampling (cumulative probability 0.95)
+    llama_sampler_chain_add(smpl,
+        llama_sampler_init_top_p(0.95f, 1));
+
+    // Add min-p sampling (minimum probability threshold)
+    llama_sampler_chain_add(smpl,
+        llama_sampler_init_min_p(0.05f, 1));
+
+    return smpl;
+}
+
+// Setup deterministic sampling
+llama_sampler * create_deterministic_sampler() {
+    auto sparams = llama_sampler_chain_default_params();
+    llama_sampler * smpl = llama_sampler_chain_init(sparams);
+
+    // Greedy sampling (always pick most likely token)
+    llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
+
+    return smpl;
+}
+
+// Setup sampling with repetition penalty
+llama_sampler * create_sampler_with_penalties() {
+    auto sparams = llama_sampler_chain_default_params();
+    llama_sampler * smpl = llama_sampler_chain_init(sparams);
+
+    // Repetition penalty (penalize repeated tokens)
+    llama_sampler_chain_add(smpl,
+        llama_sampler_init_penalties(
+            64,      // last_n tokens to consider
+            1.1f,    // repeat_penalty
+            0.0f,    // frequency_penalty
+            0.0f     // presence_penalty
+        ));
+
+    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.8f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
+
+    return smpl;
+}
+```
+
+---
+
+## llama-cli Command-Line Tool
+
+### Basic text completion
+
+```bash
+# Simple one-shot text completion
+llama-cli -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    -no-cnv \
+    -p "Once upon a time" \
+    -n 128
+
+# Expected output:
+# Once upon a time, in a kingdom far away, there lived a brave knight...
+```
+
+### Interactive conversation mode
+
+```bash
+# Start interactive chat with model's built-in template
+llama-cli -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    --jinja \
+    -c 4096
+
+# Or specify chat template explicitly
+llama-cli -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    --chat-template gemma \
+    -c 4096
+
+# User interaction:
+# > Hello, who are you?
+# I am a helpful AI assistant...
+# > What's 2+2?
+# 2 + 2 equals 4.
+```
+
+### Constrained generation with grammar
+
+```bash
+# Generate JSON object using grammar file
+llama-cli -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    -p "User profile:" \
+    --grammar-file grammars/json.gbnf \
+    -n 256
+
+# Generate with JSON schema
+llama-cli -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    -p "List of programming languages:" \
+    --json-schema '{"type": "array", "items": {"type": "string"}, "minItems": 5}' \
+    -n 128
+
+# Expected output:
+# ["Python", "JavaScript", "Java", "C++", "Go", "Rust"]
+```
+
+### Performance tuning options
+
+```bash
+# Optimize for CPU inference
+llama-cli -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    -t 8 \              # 8 CPU threads for generation
+    -tb 16 \            # 16 threads for prompt processing
+    -c 8192 \           # 8K context window
+    -b 2048 \           # Logical batch size 2048
+    -ub 512 \           # Physical batch size 512
+    --mlock \           # Lock model in RAM
+    -p "Explain quantum computing"
+
+# GPU acceleration
+llama-cli -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    -ngl 99 \           # Offload all layers to GPU
+    -sm layer \         # Split mode: layer-wise
+    -mg 0 \             # Main GPU ID
+    -c 8192 \
+    -p "Write a poem about AI"
+
+# Multi-GPU setup
+llama-cli -m models/llama-70b-Q4_K_M.gguf \
+    -ngl 80 \           # Offload 80 layers
+    -sm row \           # Split mode: tensor parallelism
+    -ts 3,2 \           # Tensor split: 60% GPU0, 40% GPU1
+    -p "Explain machine learning"
+```
+
+### Creative text generation settings
+
+```bash
+# High creativity (more random, diverse output)
+llama-cli -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    --temp 1.2 \            # Higher temperature
+    --top-p 0.95 \          # Nucleus sampling
+    --min-p 0.02 \          # Lower min probability
+    --repeat-penalty 1.2 \   # Penalize repetition
+    -p "Write a creative story about time travel" \
+    -n 512
+
+# Focused/deterministic output (less random)
+llama-cli -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    --temp 0.1 \            # Very low temperature
+    --top-k 10 \            # Only top 10 tokens
+    --repeat-penalty 1.0 \   # No repetition penalty
+    -p "What is 2+2?" \
+    -n 32
+
+# DRY sampling to reduce repetition
+llama-cli -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    --dry-multiplier 0.8 \
+    --dry-base 1.75 \
+    --dry-allowed-length 2 \
+    --dry-penalty-last-n -1 \
+    -p "Write a long essay about renewable energy" \
+    -n 1024
+```
+
+---
+
+## llama-server HTTP API
+
+### Start server with basic configuration
+
+```bash
+# Start on localhost:8080
+llama-server -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    --port 8080 \
+    -c 4096 \
+    -np 4              # Support 4 parallel requests
+
+# Start with GPU acceleration
+llama-server -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    --port 8080 \
+    -c 16384 \
+    -ngl 99 \
+    -np 8 \
+    --host 0.0.0.0     # Bind to all interfaces
+
+# Enable monitoring and metrics
+llama-server -m models/gemma-1.1-7b-it.Q4_K_M.gguf \
+    --port 8080 \
+    --metrics \        # Prometheus metrics at /metrics
+    --slots            # Slot monitoring at /slots
+```
+
+### OpenAI-compatible chat completions
+
+```bash
+# Streaming chat completion
+curl http://localhost:8080/v1/chat/completions \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer no-key" \
+    -d '{
+        "model": "gpt-3.5-turbo",
+        "messages": [
+            {
+                "role": "system",
+                "content": "You are a helpful assistant."
+            },
+            {
+                "role": "user",
+                "content": "Explain quantum entanglement in simple terms"
+            }
+        ],
+        "temperature": 0.7,
+        "max_tokens": 256,
+        "stream": true
+    }'
+
+# Response (Server-Sent Events):
+# data: {"id":"chatcmpl-xxx","object":"chat.completion.chunk","created":1234567890,"model":"gpt-3.5-turbo","choices":[{"index":0,"delta":{"role":"assistant","content":"Quantum"},"finish_reason":null}]}
+# data: {"id":"chatcmpl-xxx","object":"chat.completion.chunk","created":1234567890,"model":"gpt-3.5-turbo","choices":[{"index":0,"delta":{"content":" entanglement"},"finish_reason":null}]}
+# ...
+# data: [DONE]
+```
+
+### Non-streaming chat with JSON schema
+
+```python
+import openai
+
+client = openai.OpenAI(
+    base_url="http://localhost:8080/v1",
+    api_key="sk-no-key-required"
+)
+
+response = client.chat.completions.create(
+    model="gpt-3.5-turbo",
+    messages=[
+        {
+            "role": "user",
+            "content": "List 5 programming languages with their use cases"
+        }
+    ],
+    response_format={
+        "type": "json_object",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "languages": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "use_case": {"type": "string"}
+                        },
+                        "required": ["name", "use_case"]
+                    },
+                    "minItems": 5,
+                    "maxItems": 5
+                }
+            },
+            "required": ["languages"]
+        }
+    },
+    temperature=0.7,
+    max_tokens=512
+)
+
+print(response.choices[0].message.content)
+# Output:
+# {
+#   "languages": [
+#     {"name": "Python", "use_case": "Data science and web development"},
+#     {"name": "JavaScript", "use_case": "Web frontend and backend"},
+#     {"name": "Java", "use_case": "Enterprise applications"},
+#     {"name": "C++", "use_case": "System programming and games"},
+#     {"name": "Go", "use_case": "Cloud services and microservices"}
+#   ]
+# }
+```
+
+### Completion endpoint (non-OpenAI format)
+
+```bash
+# Basic text completion
+curl http://localhost:8080/completion \
+    -H "Content-Type: application/json" \
+    -d '{
+        "prompt": "The best way to learn programming is",
+        "n_predict": 128,
+        "temperature": 0.8,
+        "top_k": 40,
+        "top_p": 0.95,
+        "repeat_penalty": 1.1,
+        "cache_prompt": true
+    }'
+
+# Response:
+# {
+#   "content": " to start with small projects and gradually increase complexity...",
+#   "generation_settings": {
+#     "n_predict": 128,
+#     "temperature": 0.8,
+#     "top_k": 40,
+#     "top_p": 0.95
+#   },
+#   "model": "models/gemma-1.1-7b-it.Q4_K_M.gguf",
+#   "prompt": "The best way to learn programming is",
+#   "stop": true,
+#   "timings": {
+#     "predicted_ms": 1234.56,
+#     "predicted_n": 32,
+#     "predicted_per_second": 25.92
+#   },
+#   "tokens_cached": 0,
+#   "tokens_evaluated": 8,
+#   "truncated": false
+# }
+```
+
+### Streaming completion with Server-Sent Events
+
+```javascript
+// Node.js streaming completion example
+async function streamCompletion() {
+    const response = await fetch("http://localhost:8080/completion", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            prompt: "Write a haiku about coding:",
+            n_predict: 64,
+            temperature: 0.9,
+            stream: true
+        })
+    });
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+
+    while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+
+        const chunk = decoder.decode(value);
+        const lines = chunk.split('\n');
+
+        for (const line of lines) {
+            if (line.startsWith('data: ')) {
+                const data = JSON.parse(line.slice(6));
+                process.stdout.write(data.content);
+
+                if (data.stop) {
+                    console.log("\n\nGeneration complete");
+                    return;
+                }
+            }
+        }
+    }
+}
+
+streamCompletion();
+```
+
+### Embeddings endpoint
+
+```bash
+# Generate embeddings for text
+curl http://localhost:8080/v1/embeddings \
+    -H "Content-Type: application/json" \
+    -d '{
+        "input": ["Hello world", "How are you?"],
+        "model": "text-embedding-model",
+        "encoding_format": "float"
+    }'
+
+# Response:
+# {
+#   "object": "list",
+#   "data": [
+#     {
+#       "object": "embedding",
+#       "embedding": [0.123, -0.456, 0.789, ...],
+#       "index": 0
+#     },
+#     {
+#       "object": "embedding",
+#       "embedding": [0.321, -0.654, 0.987, ...],
+#       "index": 1
+#     }
+#   ],
+#   "model": "text-embedding-model",
+#   "usage": {
+#     "prompt_tokens": 8,
+#     "total_tokens": 8
+#   }
+# }
+```
+
+### Tokenization and detokenization
+
+```bash
+# Tokenize text
+curl http://localhost:8080/tokenize \
+    -H "Content-Type: application/json" \
+    -d '{
+        "content": "Hello, world!",
+        "add_special": true,
+        "with_pieces": true
+    }'
+
+# Response:
+# {
+#   "tokens": [
+#     {"id": 1, "piece": "<s>"},
+#     {"id": 12345, "piece": "Hello"},
+#     {"id": 23, "piece": ","},
+#     {"id": 1234, "piece": " world"},
+#     {"id": 33, "piece": "!"}
+#   ]
+# }
+
+# Detokenize tokens
+curl http://localhost:8080/detokenize \
+    -H "Content-Type: application/json" \
+    -d '{
+        "tokens": [1, 12345, 23, 1234, 33]
+    }'
+
+# Response:
+# {
+#   "content": "<s>Hello, world!"
+# }
+```
+
+### Server health and monitoring
+
+```bash
+# Health check
+curl http://localhost:8080/health
+
+# Response when ready:
+# {"status": "ok"}
+
+# Response when loading:
+# {"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}}
+
+# Get slot status
+curl http://localhost:8080/slots
+
+# Response:
+# [
+#   {
+#     "id": 0,
+#     "id_task": 123,
+#     "is_processing": true,
+#     "n_ctx": 4096,
+#     "params": {
+#       "temperature": 0.8,
+#       "top_k": 40,
+#       "top_p": 0.95,
+#       "n_predict": -1
+#     },
+#     "next_token": {
+#       "has_next_token": true,
+#       "n_remain": -1,
+#       "n_decoded": 42
+#     }
+#   }
+# ]
+
+# Prometheus metrics
+curl http://localhost:8080/metrics
+
+# Response:
+# llamacpp:prompt_tokens_total 1024
+# llamacpp:tokens_predicted_total 2048
+# llamacpp:kv_cache_usage_ratio 0.65
+# llamacpp:requests_processing 2
+```
+
+---
+
+## Summary and Integration
+
+llama.cpp provides a comprehensive solution for LLM inference across diverse hardware platforms with minimal dependencies. The C/C++ API offers fine-grained control over model loading, context management, and token generation with extensive customization options for sampling strategies. The library's memory-mapped file support and quantization capabilities enable running large models efficiently even on resource-constrained systems.
+
+The command-line tools (llama-cli, llama-server) bridge the gap between low-level library APIs and high-level application development. llama-cli excels at interactive experimentation and batch processing with grammar-constrained generation, while llama-server provides production-ready HTTP endpoints compatible with OpenAI's API specification. This dual-interface approach supports both research workflows and production deployments, with extensive language bindings (Python, Node.js, Go, Rust, Java, etc.) enabling integration across technology stacks. The project's active development, broad model support (70+ architectures), and focus on performance optimization make it a cornerstone of the local LLM inference ecosystem.

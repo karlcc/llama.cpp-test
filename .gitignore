@@ -1,0 +1,78 @@
+# llama.cpp build artifacts
+build/
+build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile.generated
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+
+# Compiled binaries
+llama-server
+llama-cli
+llama-bench
+llama-*
+!llama-server.log
+
+# Server runtime files
+.llama-server.pid
+llama-server.log
+*.log
+
+# Model files (GGUF)
+*.gguf
+*.gguf.downloadInProgress
+models/
+
+# Vulkan build artifacts
+vulkan-build/
+*.spv
+*.spvasm
+
+# macOS specific
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Benchmark results
+benchmark-*.txt
+benchmark-*.json
+results/
+perf-*.log
+
+# Testing outputs
+test-output/
+*.tmp
+*.backup
+
+# Python virtual environments (if using Python bindings)
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.clangd/
+
+# Compiled source from llama.cpp repo
+llama.cpp/
+
+# Downloaded model caches (optional - uncomment to ignore local cache)
+# .cache/
+# *.bin
+
+# Build logs
+build.log
+compile.log
+install_manifest.txt
+CLAUDE.local.md
